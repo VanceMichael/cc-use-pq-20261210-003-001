@@ -1,6 +1,7 @@
 import { identifier, integer, requireWire } from '../wire/bytes.js';
 import { MAX_MINUTE } from '../wire/event.js';
 import { assemble } from './intake.js';
+import { analyzeReview } from './review.js';
 import { phase, replay, reportMatch, type CaseState, type Desk, type Policy } from './case.js';
 
 export const DEFAULT_POLICY: Readonly<Policy> = Object.freeze({
@@ -73,6 +74,7 @@ export function inspectDesk(inputs: readonly Buffer[], policy: Policy, minute: n
   integer(minute, 'review minute', 1, MAX_MINUTE);
   const intake = assemble(inputs);
   const desk = replay(intake, policyOf(policy), minute);
+  const review = analyzeReview(intake, desk, minute);
   return {
     minute,
     cases: [...desk.cases.values()].map(state => describe(state, minute)).sort((a,b) => a.item < b.item ? -1 : a.item === b.item ? 0 : 1),
@@ -81,6 +83,20 @@ export function inspectDesk(inputs: readonly Buffer[], policy: Policy, minute: n
     packetDigests: intake.packetDigests,
     exactRetries: intake.exactRetries,
     repeatedEvents: intake.repeatedEvents,
+    minuteGroups: intake.minuteGroups.map(group => ({
+      item: group.item,
+      minute: group.minute,
+      disposition: group.disposition,
+      order: group.order,
+      eventIds: group.eventIds,
+      links: group.links,
+    })),
+    chains: review.chains,
+    handovers: review.handovers,
+    arrivals: review.arrivals,
+    disputes: review.disputes,
+    unaffectedArrivals: review.unaffectedArrivals,
+    review,
     inventory: inventory(desk),
   };
 }

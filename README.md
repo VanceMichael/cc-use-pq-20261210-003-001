@@ -4,9 +4,9 @@
 
 ## 运行
 
-使用 Node.js 22.15 至 22.x。安装锁文件中的依赖后，运行 `npm test`、`npm run build`、`npm run acceptance`。使用 `npm run counter -- --help` 查看命令。命令输出 JSON，业务或输入错误返回非零退出码。
+使用 Node.js 22.15 至 22.x。安装锁文件中的依赖后，运行 `npm test`、`npm run build`、`npm run acceptance` 或 `npm run close`（闭馆一分钟交接与封签争议的完整示例）。使用 `npm run counter -- --help` 查看命令。命令输出 JSON，业务或输入错误返回非零退出码。
 
-`pack COUNTER PACKET EVENTS_JSON OUTPUT` 将 JSON 事件列表写成封签册。`inspect PACKET` 显示采用的目录、每项记录的位置及检测结果。分别用 `desk`、`match`、`holding` 和 `movements` 按分钟核对状态、请求、待取物品和交接。用 `counts` 对比窗口内的盘点状态，或用 `discovery` 查看一件物品从何处拾获、在哪一刻被报告缺失。`witness` 接收已有签收的原件，`verify` 读取该证明并离线复算。`examples/acceptance.ts` 给出可运行的交接示例。
+`pack COUNTER PACKET EVENTS_JSON OUTPUT` 将 JSON 事件列表写成封签册。`inspect PACKET` 显示采用的目录、每项记录的位置及检测结果。分别用 `desk`、`recheck`、`match`、`holding` 和 `movements` 按分钟核对状态、同一分钟的凭据链复查、请求、待取物品和交接。`recheck MINUTE POLICY PACKET…` 输出同一分钟的凭据链顺序、每笔交接是否生效、到柜记录、同封签异去向争议及其阻断的业务清单和证明摘要；`review`、`reconcile` 是同一命令的别名。用 `counts` 对比窗口内的盘点状态，或用 `discovery` 查看一件物品从何处拾获、在哪一刻被报告缺失。`witness` 接收已有签收的原件，`verify` 读取该证明并离线复算，同时返回逐册逐记录的采用清单。`examples/acceptance.ts` 与 `examples/close-minute.ts` 给出可运行的交接示例。
 
 ## 记录规则
 
@@ -16,4 +16,8 @@
 
 封签册开头记录柜台与册号。目录记录每项原件的位置、长度和摘要，目录本身也有摘要。整个目录无效时拒绝该册。目录可信且全部册体齐全时，单项记录损坏只影响对应记录。相同原件的重送可识别，重用册号或事件号但内容不同会产生拒收原因。同一物品同一分钟若出现多个不同事件，也会产生明确的顺序冲突。字节预算、记录条数和字段长度受限。摘要用于离线一致性校验，接收端另行核对来源。
 
-签收证明封存复算时的策略、截止分钟、原始来件和结果。核验先检查包及原件的完整性，再用同一批原件重放并逐项比较结果。签收证明只引用演习登记数据，不含个人身份资料。
+新登记机可在任意记录上携带可选的上一笔业务凭据 `prev`：`{ "id": "上一笔事件号", "digest": "上一笔记录规范编码的 SHA-256" }`。凭据按记录字节摘要逐笔绑定，跨册也能解析；`pack` 的 JSON 与二进制编解码均接受该字段。二进制在类型体之后有一个依赖标志：旧设备记录没有尾标，新编码的无凭据记录带一个值为 0 的标志字节、带凭据时标志为 1 并追加事件号与 32 字节摘要；解码器两种形态都接受。旧设备资料没有凭据边，仍按原有 `time-conflict` 规则处理（已用冻结基线构建的旧格式封签册验证）。汇集来件后，同一物品同一分钟的多笔记录若能由凭据连成无环顺序（包括跨册链接和指向前一分钟的链接），就按实际前后关系排序并重放，一分钟内的封存、发运、到柜与盘点可以连续生效；链接缺失、凭据与记录摘要或事件号不符、跨物品指向或成环时，该组回退为原来的 `time-conflict` 隔离，并对失配凭据给出 `chain-broken` 原因。排序只由内容摘要、凭据边和事件号确定性决胜决定，因此交换任意两个来件的导入顺序，`desk` 与 `recheck` 的结论和证明摘要逐字节一致。
+
+两份来件对同一只封签给出不同接收去向（不同 `to`）时，`recheck` 输出 `disputes`：列出每笔发运主张及其来源册、凭据链、是否被重放采纳，并用 `blocked` 逐笔指出争议阻断的业务（冲突发运本身、按 `receive.dispatch` 引用它的到柜记录、沿 `prev` 链依赖它的盘点与签收等）及每笔的拒收原因；`blockedEventIds` 给出完整清单。争议只作用于该封签分支，同一分钟内其他物品的到柜记录照常采纳，并在 `arrivals` 与 `unaffectedArrivals` 中明示。`desk` 的返回也附带 `chains`、`handovers`、`arrivals`、`disputes` 与完整 `review`。
+
+签收证明封存复算时的策略、截止分钟、原始来件和结果。核验先检查包及原件的完整性，再用同一批原件重放并逐项比较结果。证明还封存一份采用清单的摘要：`verify` 返回的 `adoption` 逐册列出封签册摘要、柜台册号、每条记录的位置与事件号，以及它在该次签收中是 `adopted`（进入本案保管历史或领取请求）、`refused`、`quarantined`、`accepted-other` 还是 `damaged`，并给出 `adoptedPacketDigests` 与 `adoptedEventIds`；接收人凭领取证明即可离线重放，核对当时究竟采用了哪些来件。签收证明只引用演习登记数据，不含个人身份资料。

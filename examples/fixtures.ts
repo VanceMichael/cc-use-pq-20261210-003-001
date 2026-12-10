@@ -1,5 +1,6 @@
 import { DEFAULT_POLICY, matchAt } from '../src/custody/docket.js';
-import type { Collect, Counted, Dispatch, Event, Found, Receive, RequestSlip, Sealed } from '../src/wire/event.js';
+import { credentialFor } from '../src/wire/event.js';
+import type { Collect, Counted, Dispatch, Event, Found, PrevCredential, Receive, RequestSlip, Sealed } from '../src/wire/event.js';
 import { packRegister } from '../src/wire/register.js';
 
 export const found: Found = {
@@ -27,6 +28,10 @@ export const request: RequestSlip = {
 };
 
 export const packAt = (counter: string, packet: string, ...events: Event[]): Buffer => packRegister(counter, packet, events);
+/** Attach the verifiable credential of `previous` to a new-style record. */
+export function linked<T extends Event>(event: T, previous: Event): T & { prev: PrevCredential } {
+  return { ...event, prev: credentialFor(previous) };
+}
 export const fromFoyer = (): Buffer => packAt('foyer', 'outbound', found, sealed, dispatched);
 export const toGallery = (): Buffer => packAt('gallery', 'received', received, counted, request);
 export const beforePickup = (): Buffer[] => [fromFoyer(), toGallery()];

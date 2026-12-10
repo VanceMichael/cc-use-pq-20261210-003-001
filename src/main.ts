@@ -3,6 +3,7 @@ import { inspectDesk, matchAt, policyOf } from './custody/docket.js';
 import { MAX_INTAKE_BYTES, MAX_PACKETS } from './custody/intake.js';
 import { compareCounts, holdingReview } from './service/holds.js';
 import { compareDiscovery, movementLedger } from './service/ledger.js';
+import { recheckMinute } from './service/recheck.js';
 import { boundedInput, jsonInput, writeOutput } from './storage/files.js';
 import { openWitness, sealWitness } from './storage/witness.js';
 import { identifier, integer, requireWire, WireFault } from './wire/bytes.js';
@@ -13,6 +14,7 @@ const usage = [
   'pack COUNTER PACKET EVENTS_JSON OUTPUT',
   'inspect PACKET',
   'desk MINUTE POLICY PACKET…',
+  'recheck MINUTE POLICY PACKET…',
   'match MINUTE POLICY REQUEST PACKET…',
   'holding MINUTE POLICY COUNTER PACKET…',
   'counts EARLIER LATER POLICY COUNTER PACKET…',
@@ -61,10 +63,10 @@ export async function execute(command: string | undefined, args: string[]): Prom
     return inspectRegister(await boundedInput(args[0]!, MAX_REGISTER_BYTES));
   }
   if (command === 'verify') {
-    fields(args, 1, usage[7]!);
+    fields(args, 1, 'verify WITNESS');
     return openWitness(await boundedInput(args[0]!, MAX_INTAKE_BYTES + 2200));
   }
-  requireWire(['desk', 'match', 'holding', 'counts', 'witness', 'movements', 'discovery'].includes(command), 'schema', 'unknown command');
+  requireWire(['desk', 'recheck', 'review', 'reconcile', 'match', 'holding', 'counts', 'witness', 'movements', 'discovery'].includes(command), 'schema', 'unknown command');
   const minute = parseMinute(args[0]);
   const extra = command === 'counts' || command === 'movements' ? 1 : 0;
   const policyFile = args[1 + extra];
@@ -72,6 +74,9 @@ export async function execute(command: string | undefined, args: string[]): Prom
   const policy = policyOf(await jsonInput(policyFile, 4096));
   if (command === 'desk') {
     return inspectDesk(await inputs(args.slice(2)), policy, minute);
+  }
+  if (command === 'recheck' || command === 'review' || command === 'reconcile') {
+    return recheckMinute(await inputs(args.slice(2)), policy, minute);
   }
   if (command === 'counts') {
     const later = parseMinute(args[1], 'later minute');

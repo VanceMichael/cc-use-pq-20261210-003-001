@@ -31,9 +31,75 @@ export interface Inspection {
   length: number;
 }
 
+/**
+ * Prepare a pack batch. The canonical wire credential is `{ id, digest }`.
+ * For convenience in JSON books whose predecessor sits in the same batch, a
+ * bare predecessor event id (or `{ id }` without digest) is accepted and its
+ * credential digest is bound to the predecessor's canonical encoded bytes.
+ * The strict event codec itself only accepts the complete credential.
+ */
+function prepareEventBatch(entries: unknown[]): Buffer[] {
+  const prepared = entries.map(entry => {
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const copy = { ...(entry as Record<string, unknown>) };
+      const prev = copy.prev;
+      if (typeof prev === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(prev)) {
+        copy.prev = { id: prev };
+      } else if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
+        const credential = prev as Record<string, unknown>;
+        if (typeof credential.id === 'string' && typeof credential.digest !== 'string') {
+          copy.prev = { id: credential.id };
+        }
+      }
+      return copy;
+    }
+    return entry;
+  });
+  const indexById = new Map<string, number>();
+  prepared.forEach((entry, index) => {
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const id = (entry as Record<string, unknown>).id;
+      if (typeof id === 'string') {
+        indexById.set(id, index);
+      }
+    }
+  });
+  const encoded: (Buffer | undefined)[] = new Array<Buffer | undefined>(prepared.length);
+  const encodeAt = (index: number, visiting: Set<number>): Buffer => {
+    const cached = encoded[index];
+    if (cached) {
+      return cached;
+    }
+    requireWire(!visiting.has(index), 'schema', 'dependency cycle inside the event batch');
+    visiting.add(index);
+    const record = prepared[index];
+    if (record && typeof record === 'object' && !Array.isArray(record)) {
+      const prev = (record as Record<string, unknown>).prev;
+      if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
+        const credential = prev as Record<string, unknown>;
+        if (typeof credential.digest !== 'string') {
+          requireWire(typeof credential.id === 'string', 'schema', 'previous credential needs an event id');
+          const target = indexById.get(credential.id);
+          requireWire(
+            target !== undefined,
+            'value',
+            `previous credential ${credential.id} has no digest and no matching record in this packet`,
+          );
+          const targetBytes = encodeAt(target, visiting);
+          (record as Record<string, unknown>).prev = { id: credential.id, digest: fingerprint(targetBytes) };
+        }
+      }
+    }
+    const bytes = encodeEvent(record);
+    encoded[index] = bytes;
+    return bytes;
+  };
+  return prepared.map((_, index) => encodeAt(index, new Set<number>()));
+}
+
 export function packRegister(counter: string, packet: string, entries: unknown[]): Buffer {
   requireWire(Array.isArray(entries) && entries.length >= 1 && entries.length <= MAX_EVENTS, 'limit', 'packet event count out of range');
-  const data = entries.map(encodeEvent);
+  const data = prepareEventBatch(entries);
   const table = new Writer(MAX_EVENTS * FIXED_ENTRY_BYTES);
   let offset = 0;
   for (const event of data) {

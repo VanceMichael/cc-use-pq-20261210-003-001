@@ -1,4 +1,5 @@
 import { inspectDesk, policyOf } from '../custody/docket.js';
+import { adoptionReport } from '../custody/review.js';
 import type { Policy } from '../custody/case.js';
 import { MAX_INTAKE_BYTES, MAX_PACKETS } from '../custody/intake.js';
 import { digestText, fingerprint, identifier, integer, matchesSum, Reader, requireWire, stable, sum, Writer } from '../wire/bytes.js';
@@ -21,6 +22,8 @@ interface Collection {
   seal: string;
   provenance: string;
   inspection: string;
+  /** Fingerprint of the per-packet adoption ledger recomputable from the originals. */
+  adoption: string;
 }
 
 export function caseEvidence(
@@ -30,6 +33,7 @@ export function caseEvidence(
   const desk = inspectDesk(packets, request.policy, request.minute);
   const state = desk.cases.find(item => item.item === request.item);
   requireWire(state?.phase === 'collected' && state.collectionEvent && state.seal, 'value', 'item has no accepted pickup at this minute');
+  const adoption = adoptionReport(packets, request);
   return {
     item: state.item,
     minute: request.minute,
@@ -38,6 +42,7 @@ export function caseEvidence(
     seal: state.seal,
     provenance: fingerprint(Buffer.from(stable(state.history))),
     inspection: fingerprint(Buffer.from(stable(desk))),
+    adoption: fingerprint(Buffer.from(stable(adoption))),
   };
 }
 
@@ -70,6 +75,7 @@ export function sealWitness(inputs: readonly Buffer[], input: Request): Buffer {
     .string(collection.seal, 32, 'seal');
   mark(writer, collection.provenance, 'provenance fingerprint');
   mark(writer, collection.inspection, 'inspection fingerprint');
+  mark(writer, collection.adoption, 'adoption fingerprint');
   writer.u8(inputs.length, 'packet count');
   for (const raw of inputs) {
     writer.u32(raw.length, 'original length').bytes(sum(raw)).bytes(raw);
@@ -99,6 +105,7 @@ function readCollection(reader: Reader, request: Request): Collection {
     seal: identifier(reader.string(32, 'seal'), 'seal'),
     provenance: reader.bytes(32, 'provenance fingerprint').toString('hex'),
     inspection: reader.bytes(32, 'inspection fingerprint').toString('hex'),
+    adoption: reader.bytes(32, 'adoption fingerprint').toString('hex'),
   };
 }
 
@@ -133,9 +140,11 @@ export function openWitness(raw: Buffer) {
   reader.finish();
   const observed = caseEvidence(packets, request);
   requireWire(stable(claimed) === stable(observed), 'integrity', 'witness claim differs from replay');
+  const adoption = adoptionReport(packets, request);
   return {
     verified: true,
     receipt: observed,
     packetDigests: packets.map(fingerprint),
+    adoption,
   };
 }

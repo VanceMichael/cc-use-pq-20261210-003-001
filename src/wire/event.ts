@@ -1,9 +1,22 @@
-import { digestText, identifier, integer, Reader, requireWire, text, Writer } from './bytes.js';
+import { digestText, fingerprint, identifier, integer, Reader, requireWire, text, Writer } from './bytes.js';
+
+export interface PrevCredential {
+  /** Event id of the immediately preceding business record the record depends on. */
+  id: string;
+  /** SHA-256 hex digest of that predecessor's canonical encoded record bytes. */
+  digest: string;
+}
 
 interface Header {
   id: string;
   item: string;
   minute: number;
+  /**
+   * Credential of the previous business record in the same custody chain.
+   * Absent on records emitted by older registration equipment; those keep the
+   * original same-minute ordering rules.
+   */
+  prev?: PrevCredential;
 }
 
 export interface Found extends Header {
@@ -70,8 +83,30 @@ function boundedObject(value: unknown): Record<string, unknown> {
 }
 
 function only(record: Record<string, unknown>, specific: string[]): void {
-  const allowed = new Set(['id', 'item', 'minute', 'kind', ...specific]);
+  const allowed = new Set(['id', 'item', 'minute', 'kind', 'prev', ...specific]);
   requireWire(Object.keys(record).every(key => allowed.has(key)), 'schema', 'event has an unknown field');
+}
+
+function parsePrev(value: unknown): PrevCredential | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  requireWire(value && typeof value === 'object' && !Array.isArray(value), 'schema', 'previous credential must be an object');
+  const credential = value as Record<string, unknown>;
+  requireWire(
+    Object.keys(credential).length === 2 && 'id' in credential && 'digest' in credential,
+    'schema',
+    'previous credential needs exactly id and digest',
+  );
+  return {
+    id: identifier(credential.id, 'previous event id'),
+    digest: digestText(credential.digest, 'previous credential digest'),
+  };
+}
+
+/** Build the verifiable credential a new-style record carries for its predecessor. */
+export function credentialFor(previous: Event): PrevCredential {
+  return { id: previous.id, digest: fingerprint(encodeEvent(previous)) };
 }
 
 function marks(value: unknown): string[] {
@@ -83,10 +118,12 @@ function marks(value: unknown): string[] {
 
 export function parseEvent(value: unknown): Event {
   const raw = boundedObject(value);
-  const head = {
+  const prev = parsePrev(raw.prev);
+  const head: Header = {
     id: identifier(raw.id, 'event id'),
     item: identifier(raw.item, 'item'),
     minute: integer(raw.minute, 'minute', 1, MAX_MINUTE),
+    ...(prev ? { prev } : {}),
   };
   const stringId = (key: string) => identifier(raw[key], key);
   const counter = () => stringId('counter');
@@ -189,6 +226,16 @@ export function encodeEvent(input: unknown): Buffer {
       writer.u8(event.sight === 'seen' ? 1 : 0, 'sight');
       break;
   }
+  // Extension trailer. Records from the old equipment end after the kind body;
+  // the new encoder always emits the dependency flag so the two formats are
+  // distinguishable without a packet-level version change.
+  if (event.prev) {
+    writer.u8(1, 'dependency flag');
+    writer.string(event.prev.id, 32, 'previous event id');
+    writer.bytes(Buffer.from(event.prev.digest, 'hex'));
+  } else {
+    writer.u8(0, 'dependency flag');
+  }
   return writer.finish();
 }
 
@@ -251,6 +298,15 @@ export function decodeEvent(raw: Buffer, origin = 0): Event {
       const sight = reader.u8('count sight');
       requireWire(sight < 2, 'schema', 'unknown count value', reader.absoluteOffset - 1);
       fields = { kind: 'count', counter, seal, sight: sight === 1 ? 'seen' : 'absent' };
+    }
+  }
+  if (reader.remaining > 0) {
+    const flag = reader.u8('dependency flag');
+    requireWire(flag === 0 || flag === 1, 'schema', 'unknown dependency flag', reader.absoluteOffset - 1);
+    if (flag === 1) {
+      const previousId = id('previous event id');
+      const previousDigest = reader.bytes(32, 'previous credential').toString('hex');
+      fields = { ...fields, prev: { id: previousId, digest: previousDigest } };
     }
   }
   reader.finish();
